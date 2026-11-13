@@ -13,6 +13,23 @@ INBOX_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "inbox"
 
 
 class ParserTests(unittest.TestCase):
+    def test_ignores_empower_driver_holds_but_keeps_driver_charges(self) -> None:
+        for merchant, amount, ignored in (
+            ("EMPOWER* HOLDFORDRIVER", "45.00", True),
+            ("EMPOWER* HOLDFORDRIVER", "21.00", True),
+            ("EMPOWER* DRIVER NAME", "18.00", False),
+        ):
+            with self.subTest(merchant=merchant, amount=amount):
+                email_data = {
+                    "sender": "Capital One <capitalone@notification.capitalone.com>",
+                    "subject": "A new transaction was charged to your account",
+                    "date_header": "Sat, 7 Nov 2026 12:00:00 -0500",
+                    "body": f"A purchase was charged to your account on November 7, 2026, at {merchant}, in the amount of ${amount}.",
+                    "html_body": "",
+                }
+                result = extract_transaction_from_email_data(email_data, "gmail:test")
+                self.assertEqual(result is None, ignored)
+
     def test_email_source_config_includes_capital_one_deposit_source(self) -> None:
         sources = load_email_sources()["sources"]
         source = next(item for item in sources if item["name"] == "capital_one_deposit")
@@ -144,6 +161,22 @@ class ParserTests(unittest.TestCase):
         transaction = extract_transaction_from_email_data(email_data, "gmail:test-synergy")
 
         self.assertIsNone(transaction)
+
+    def test_ignores_only_one_dollar_lyft_charges(self) -> None:
+        email_data = {
+            "sender": "Capital One <capitalone@notification.capitalone.com>",
+            "subject": "A new transaction was charged to your account",
+            "date_header": "Mon, 26 Oct 2026 09:00:00 -0400",
+            "body": "On October 26, 2026, at Lyft, a pending authorization or purchase in the amount of $1.00 was placed on your card ending in 4329.",
+            "html_body": "",
+        }
+
+        self.assertIsNone(extract_transaction_from_email_data(email_data, "gmail:lyft-auth"))
+        email_data["body"] = email_data["body"].replace("$1.00", "$12.00")
+        fare = extract_transaction_from_email_data(email_data, "gmail:lyft-fare")
+        self.assertIsNotNone(fare)
+        assert fare is not None
+        self.assertEqual(fare.amount, Decimal("12.00"))
 
     def test_parses_capital_one_savor_charged_to_account_wording(self) -> None:
         email_data = {

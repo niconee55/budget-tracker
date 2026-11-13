@@ -88,7 +88,7 @@ PYTHONPATH=src .venv/bin/python -m budget_tracker.google_cli \
   --show-skipped
 ```
 
-Append parsed costs to a trip tab instead of the NYC budget sheet:
+Append trip costs to a trip tab while routing income and utilities to the NYC budget sheet:
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m budget_tracker.google_cli \
@@ -96,14 +96,14 @@ PYTHONPATH=src .venv/bin/python -m budget_tracker.google_cli \
   --show-skipped
 ```
 
-Trip mode still uses the same Gmail scraper and local scrape history, but it skips categorization and budget aggregation. It appends two columns to the selected tab in the Trip Costs spreadsheet: `Item` from the parsed merchant and `Cost` from the parsed amount.
+Trip mode uses the same Gmail scraper and local scrape history. It classifies transactions for routing: `Monthly Income` and `Utilities` update their month/category cells in the regular budget sheet; other transactions append two columns to the selected trip tab, `Item` and `Cost`. Incoming Venmo payments reduce trip costs. Rent remains handled automatically by the existing budget setup.
 
 Key flags:
 
 - `--query` is the Gmail search query used to select messages. If omitted, the CLI builds one from the configured sender list in `google_sync/settings.json`.
 - `--output-json` and `--summary-csv` are optional. If you omit them, the run updates only Google Sheets and the local scrape history database.
 - `--spreadsheet-id` and `--sheet-name` read the existing tab and update the matching month row in place when the sheet is in monthly budget format.
-- `--trip` or `--trip-sheet-name` appends parsed costs to a trip tab, such as `Taiwan/Vietnam 2026`, instead of updating the NYC budget sheet.
+- `--trip` or `--trip-sheet-name` appends trip costs to a trip tab, such as `Taiwan/Vietnam 2026`, while routing `Monthly Income` and `Utilities` to the configured regular budget sheet.
 - `--trip-spreadsheet-id` overrides the Trip Costs spreadsheet. By default this comes from `trips.spreadsheet_id` in `google_sync/settings.json`; `BUDGET_TRACKER_TRIP_SPREADSHEET_ID` can override it temporarily.
 - `--summary-sheet-name` is kept for compatibility with legacy layouts.
 - `--dry-run` runs the full fetch and categorization pipeline without touching Google Sheets or advancing the active baseline scrape run in the local database.

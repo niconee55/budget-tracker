@@ -479,6 +479,28 @@ class GoogleSyncTests(unittest.TestCase):
             "Apple $0.99 monthly charge is intentionally ignored because it is already included in the budget sheet.",
         )
 
+    def test_fetch_transactions_from_gmail_ignores_one_dollar_lyft_authorization(self) -> None:
+        email = b"""From: Capital One <capitalone@notification.capitalone.com>
+To: user@example.com
+Subject: A new transaction was charged to your account
+Date: Mon, 26 Oct 2026 09:00:00 -0400
+Content-Type: text/plain; charset="utf-8"
+
+On October 26, 2026, at Lyft, a pending authorization or purchase in the amount of $1.00 was placed on your card ending in 4329.
+"""
+        gmail_service = FakeGmailService({"msg-lyft": email})
+
+        result = fetch_transactions_from_gmail(
+            gmail_service=gmail_service,
+            query="from:capitalone@notification.capitalone.com newer_than:1d",
+            max_results=10,
+            categorizer=TransactionCategorizer(),
+        )
+
+        self.assertEqual(result.transactions, [])
+        self.assertEqual(result.skipped_message_ids, ["msg-lyft"])
+        self.assertEqual(result.skipped_messages[0].reason, "Temporary $1.00 Lyft authorization is intentionally ignored.")
+
     def test_fetch_transactions_from_gmail_parses_venmo_sent_and_received_html_messages(self) -> None:
         gmail_service = FakeGmailService(
             {

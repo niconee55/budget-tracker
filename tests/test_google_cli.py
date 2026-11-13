@@ -10,14 +10,50 @@ from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+from budget_tracker.categorizer import TransactionCategorizer
 from budget_tracker.db import BudgetDatabase
 from budget_tracker.gmail_sync import GmailSyncResult, SkippedMessage
-from budget_tracker.google_cli import _default_query, _validate_args, main
+from budget_tracker.google_cli import _default_query, _trip_transaction_from_parsed, _validate_args, main
 from budget_tracker.models import Transaction
-from budget_tracker.parser import ParsedEmail
+from budget_tracker.parser import ParsedEmail, extract_transaction_from_email_data
 
 
 class GoogleCliValidationTests(unittest.TestCase):
+    def test_trip_mode_treats_received_venmo_payments_as_negative_costs(self) -> None:
+        for merchant, amount in (
+            ("Example Person One", "10.00"),
+            ("Example Person Two", "12.00"),
+            ("Example Person Three", "11.01"),
+        ):
+            with self.subTest(merchant=merchant):
+                dollars, cents = amount.split(".")
+                parsed = extract_transaction_from_email_data(
+                    {
+                        "sender": "Venmo <venmo@venmo.com>",
+                        "subject": f"{merchant} paid ${amount} to your Venmo account",
+                        "date_header": "Sun, 25 Oct 2026 12:00:00 -0400",
+                        "body": f"{merchant} paid you\n$\n{dollars}\n{cents}\nDate Oct 25, 2026",
+                        "html_body": "",
+                    },
+                    f"gmail:{merchant}",
+                )
+                self.assertIsNotNone(parsed)
+                assert parsed is not None
+                self.assertEqual(parsed.source_name, "venmo_incoming")
+                self.assertEqual(_trip_transaction_from_parsed(parsed).amount, -Decimal(amount))
+
+    def test_trip_mode_keeps_outgoing_venmo_cost_positive(self) -> None:
+        parsed = ParsedEmail(
+            amount=Decimal("12.00"),
+            date="2026-10-25",
+            merchant="You paid Example Person Two",
+            source_file="gmail:outgoing",
+            raw_snippet="You paid Example Person Two $12.00",
+            source_name="venmo_outgoing",
+            account_last4=None,
+        )
+        self.assertEqual(_trip_transaction_from_parsed(parsed).amount, Decimal("12.00"))
+
     def test_rejects_non_positive_max_results(self) -> None:
         args = argparse.Namespace(
             max_results=0,
@@ -131,7 +167,7 @@ class GoogleCliValidationTests(unittest.TestCase):
 
         self.assertEqual(
             str(exc.exception),
-            "--summary-csv is not supported with --trip because trip mode skips categorization",
+            "--summary-csv is not supported with --trip",
         )
 
 
@@ -292,7 +328,7 @@ class GoogleCliMainTests(unittest.TestCase):
             self.assertEqual(events, ["read", "sync"])
             self.assertEqual(fetch_transactions.call_args.kwargs["since_internal_date_ms"], 222)
 
-    def test_main_trip_mode_appends_trip_costs_without_categorizing_or_budget_sync(self) -> None:
+    def test_main_trip_mode_appends_trip_costs_without_budget_only_transactions(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             db_file = root / "budget_sync.db"
@@ -340,7 +376,7 @@ class GoogleCliMainTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 0)
             self.assertEqual(build_service.call_count, 2)
-            self.assertIsNone(fetch_transactions.call_args.kwargs["categorizer"])
+            self.assertIsInstance(fetch_transactions.call_args.kwargs["categorizer"], TransactionCategorizer)
             self.assertFalse(fetch_transactions.call_args.kwargs["categorize"])
             append_trip_cost_rows.assert_called_once_with(
                 sheets_service=sheets_service,
@@ -355,6 +391,97 @@ class GoogleCliMainTests(unittest.TestCase):
             read_budget_sheet_rows.assert_not_called()
             sync_monthly_budget_sheet.assert_not_called()
             self.assertIn("Trip costs written to: Taiwan/Vietnam 2026", stdout.getvalue())
+
+    def test_main_trip_mode_routes_income_and_utilities_to_budget_sheet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            args = self._args(
+                db_file=root / "budget_sync.db",
+                query="from:alerts@capitalone.com",
+                dry_run=False,
+                spreadsheet_id="budget-spreadsheet-123",
+                sheet_name="Sheet1",
+                trip_sheet_name="Boston 10/26",
+                trip_spreadsheet_id="trip-spreadsheet-123",
+            )
+            result = GmailSyncResult(
+                transactions=[
+                    ParsedEmail(
+                        amount=Decimal("18.79"), date="2026-10-25", merchant="Whole Foods Market",
+                        source_file="gmail:trip", raw_snippet="Whole Foods Market purchase $18.79",
+                        source_name="capital_one_placeholder", account_last4="4329",
+                    ),
+                    ParsedEmail(
+                        amount=Decimal("3396.70"), date="2026-10-25", merchant="Direct Deposit",
+                        source_file="gmail:income", raw_snippet="Direct deposit $3396.70",
+                        source_name="capital_one_deposit", account_last4="0140",
+                    ),
+                    ParsedEmail(
+                        amount=Decimal("55.00"), date="2026-10-25", merchant="Con Edison",
+                        source_file="gmail:utility", raw_snippet="Con Edison electric bill $55.00",
+                        source_name="capital_one_placeholder", account_last4="4329",
+                    ),
+                ],
+                max_internal_date_ms=333,
+            )
+            sheets_service = object()
+
+            with (
+                patch("budget_tracker.google_cli.build_parser") as build_parser,
+                patch("budget_tracker.google_cli.load_google_credentials", return_value=object()),
+                patch("budget_tracker.google_cli.build_google_service", side_effect=[object(), sheets_service]),
+                patch("budget_tracker.google_cli.fetch_transactions_from_gmail", return_value=result),
+                patch("budget_tracker.google_cli.read_budget_sheet_rows", return_value=[["Month"], ["Baseline"]]) as read_budget_sheet_rows,
+                patch("budget_tracker.google_cli.sync_monthly_budget_sheet") as sync_monthly_budget_sheet,
+                patch("budget_tracker.google_cli.append_trip_cost_rows") as append_trip_cost_rows,
+                patch("budget_tracker.google_cli.utc_now_iso", side_effect=["2026-10-26T12:00:00+00:00", "2026-10-26T12:05:00+00:00"]),
+                patch("budget_tracker.google_cli.write_transactions_csv"),
+            ):
+                build_parser.return_value.parse_args.return_value = args
+                with redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(main(), 0)
+
+            read_budget_sheet_rows.assert_called_once()
+            budget_rows = sync_monthly_budget_sheet.call_args.kwargs["transactions"]
+            self.assertEqual({transaction.category for transaction in budget_rows}, {"Monthly Income", "Utilities"})
+            self.assertEqual({transaction.source_file for transaction in budget_rows}, {"gmail:income", "gmail:utility"})
+            trip_rows = append_trip_cost_rows.call_args.kwargs["transactions"]
+            self.assertEqual([transaction.source_file for transaction in trip_rows], ["gmail:trip"])
+            self.assertIn("Budget transactions routed to: Sheet1", stdout.getvalue())
+
+    def test_trip_mode_requires_regular_sheet_for_income_before_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_file = Path(tmpdir) / "budget_sync.db"
+            args = self._args(
+                db_file=db_file,
+                query="from:alerts@capitalone.com",
+                dry_run=False,
+                trip_sheet_name="Boston 10/26",
+                trip_spreadsheet_id="trip-spreadsheet-123",
+            )
+            result = GmailSyncResult(
+                transactions=[ParsedEmail(
+                    amount=Decimal("3396.70"), date="2026-10-25", merchant="Direct Deposit",
+                    source_file="gmail:income", raw_snippet="Direct deposit $3396.70",
+                    source_name="capital_one_deposit", account_last4="0140",
+                )],
+            )
+            with (
+                patch("budget_tracker.google_cli.build_parser") as build_parser,
+                patch("budget_tracker.google_cli.load_google_credentials", return_value=object()),
+                patch("budget_tracker.google_cli.build_google_service", return_value=object()) as build_service,
+                patch("budget_tracker.google_cli.fetch_transactions_from_gmail", return_value=result),
+                patch("budget_tracker.google_cli.append_trip_cost_rows") as append_trip_cost_rows,
+                patch("budget_tracker.google_cli.utc_now_iso", side_effect=["2026-10-26T12:00:00+00:00", "2026-10-26T12:05:00+00:00"]),
+                patch("budget_tracker.google_cli.write_transactions_csv"),
+            ):
+                build_parser.return_value.parse_args.return_value = args
+                with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "regular budget sheet target"):
+                    main()
+
+            build_service.assert_called_once()
+            append_trip_cost_rows.assert_not_called()
+            self.assertIsNone(BudgetDatabase(db_file).get_active_baseline_run())
 
     def test_main_prints_categorized_and_unknown_sections(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -412,10 +539,10 @@ class GoogleCliMainTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 0)
             self.assertIn("Categorized transactions:", stdout.getvalue())
-            self.assertIn("- 2026-03-12 14:30 | $18.79 | Groceries | gmail | Whole Foods Market", stdout.getvalue())
+            self.assertIn("- 2026-03-12 14:30 | $18.79 | Whole Foods Market | Groceries | gmail", stdout.getvalue())
             self.assertIn("Unknown transactions:", stdout.getvalue())
             self.assertIn(
-                "- 2026-03-27 09:15 | $4.56 | Eating Out | restaurant charge | 0.8200 | The merchant appears to be a restaurant charge.",
+                "- 2026-03-27 09:15 | $4.56 | Unknown Vendor | Unknown | gmail | Eating Out | restaurant charge | 0.8200 | The merchant appears to be a restaurant charge.",
                 stdout.getvalue(),
             )
 

@@ -146,6 +146,8 @@ def extract_transaction_from_email_data(
     amount = _parse_amount(amount_text)
     if amount is None:
         return None
+    if amount == Decimal("1.00") and re.search(r"\blyft\b", merchant, re.IGNORECASE):
+        return None
     subject = email_data.get("subject", "")
     snippet_prefix = _subject_snippet_prefix(subject)
     snippet_source = " ".join(part for part in [snippet_prefix, body] if part)
@@ -223,6 +225,8 @@ def _should_ignore_email(email_data: dict[str, str], source: dict[str, object]) 
         if part
     )
     searchable_email = "\n".join(part for part in [subject, searchable_body] if part)
+    if re.search(r"\bempower\s*\*\s*holdfordriver\b", searchable_email):
+        return True
     if _is_ignored_apple_monthly_charge(searchable_email):
         return True
     if _is_card_statement_notice(searchable_email):

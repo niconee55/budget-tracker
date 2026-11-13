@@ -24,6 +24,7 @@ from .sheets_sync import (
 
 
 LOCAL_TIMEZONE = ZoneInfo("America/New_York")
+BUDGET_ONLY_TRIP_CATEGORIES = {"Monthly Income", "Utilities"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,7 +111,7 @@ def main() -> int:
     try:
         credentials = load_google_credentials(args.credentials_file, args.token_file)
         gmail_service = build_google_service("gmail", "v1", credentials)
-        categorizer = None if trip_mode else TransactionCategorizer()
+        categorizer = TransactionCategorizer()
         result = fetch_transactions_from_gmail(
             gmail_service=gmail_service,
             query=args.query,
@@ -119,11 +120,22 @@ def main() -> int:
             since_internal_date_ms=baseline_internal_date_ms,
             categorize=not trip_mode,
         )
+        trip_transactions: list[Transaction] = []
+        budget_transactions: list[Transaction] = []
         if trip_mode:
-            result.transactions = [
-                _trip_transaction_from_parsed(transaction)
-                for transaction in result.transactions
-            ]
+            routed_transactions: list[Transaction] = []
+            for parsed in result.transactions:
+                categorized = categorizer.categorize(parsed)
+                if categorized.category in BUDGET_ONLY_TRIP_CATEGORIES:
+                    budget_transactions.append(categorized)
+                    routed_transactions.append(categorized)
+                else:
+                    trip_transaction = _trip_transaction_from_parsed(parsed)
+                    trip_transactions.append(trip_transaction)
+                    routed_transactions.append(trip_transaction)
+            result.transactions = routed_transactions
+            if budget_transactions and not (args.spreadsheet_id and args.sheet_name) and not args.dry_run:
+                raise ValueError("A regular budget sheet target is required for Monthly Income or Utilities in trip mode")
 
         db.record_transactions(run_id, result.transactions, inserted_at_utc=run_started_at)
 
@@ -136,12 +148,26 @@ def main() -> int:
 
         if trip_mode and not getattr(args, "dry_run", False):
             sheets_service = build_google_service("sheets", "v4", credentials)
-            append_trip_cost_rows(
-                sheets_service=sheets_service,
-                spreadsheet_id=args.trip_spreadsheet_id,
-                sheet_name=args.trip_sheet_name,
-                transactions=result.transactions,
-            )
+            if budget_transactions:
+                existing_rows = read_budget_sheet_rows(
+                    sheets_service=sheets_service,
+                    spreadsheet_id=args.spreadsheet_id,
+                    sheet_name=args.sheet_name,
+                )
+                sync_monthly_budget_sheet(
+                    sheets_service=sheets_service,
+                    spreadsheet_id=args.spreadsheet_id,
+                    sheet_name=args.sheet_name,
+                    transactions=budget_transactions,
+                    existing_rows=existing_rows,
+                )
+            if trip_transactions:
+                append_trip_cost_rows(
+                    sheets_service=sheets_service,
+                    spreadsheet_id=args.trip_spreadsheet_id,
+                    sheet_name=args.trip_sheet_name,
+                    transactions=trip_transactions,
+                )
         elif args.spreadsheet_id and args.sheet_name and not getattr(args, "dry_run", False):
             sheets_service = build_google_service("sheets", "v4", credentials)
             existing_rows = read_budget_sheet_rows(
@@ -158,7 +184,15 @@ def main() -> int:
             )
 
         if trip_mode:
-            _print_trip_cost_summary(result.transactions, args.trip_sheet_name)
+            _print_trip_cost_summary(trip_transactions, args.trip_sheet_name)
+            if budget_transactions:
+                print(f"Budget transactions routed to: {args.sheet_name}")
+                rows = [
+                    [transaction.date, f"${transaction.amount:.2f}", transaction.merchant, transaction.category, transaction.source]
+                    for transaction in budget_transactions
+                ]
+                for line in _format_table_lines(rows):
+                    print(line)
         else:
             _print_transaction_summary(result.transactions)
 
@@ -206,7 +240,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise SystemExit("--max-results must be greater than 0")
     if trip_mode:
         if summary_csv:
-            raise SystemExit("--summary-csv is not supported with --trip because trip mode skips categorization")
+            raise SystemExit("--summary-csv is not supported with --trip")
         if not trip_spreadsheet_id and not dry_run:
             raise SystemExit("--trip-spreadsheet-id is required with --trip")
         return
@@ -225,8 +259,11 @@ def _trip_mode(args: argparse.Namespace) -> bool:
 def _trip_transaction_from_parsed(parsed: ParsedEmail | Transaction) -> Transaction:
     if isinstance(parsed, Transaction):
         return parsed
+    amount = parsed.amount
+    if parsed.source_name in {"venmo_incoming", "venmo_received"}:
+        amount = -amount.copy_abs()
     return Transaction(
-        amount=parsed.amount,
+        amount=amount,
         date=parsed.date,
         merchant=parsed.merchant,
         category=UNKNOWN_CATEGORY,
@@ -289,9 +326,9 @@ def _print_transaction_summary(transactions) -> None:
         [
             transaction.date,
             f"${transaction.amount:.2f}",
+            transaction.merchant,
             transaction.category,
             transaction.source,
-            transaction.merchant,
         ]
         for transaction in categorized_transactions
     ]
@@ -314,6 +351,9 @@ def _print_transaction_summary(transactions) -> None:
             [
                 transaction.date,
                 f"${transaction.amount:.2f}",
+                transaction.merchant,
+                transaction.category,
+                transaction.source,
                 predicted_category,
                 details,
                 predicted_confidence,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import re
 from dataclasses import dataclass, field
 
 from .categorizer import TransactionCategorizer
@@ -196,6 +197,8 @@ def _skip_reason(email_data: dict[str, str]) -> str:
     html_body = email_data.get("html_body", "").lower()
     combined = " ".join(part for part in [subject.lower(), body, html_body] if part)
 
+    if re.search(r"\bempower\s*\*\s*holdfordriver\b", combined):
+        return "Empower driver hold is intentionally ignored."
     if "shop with points" in combined:
         return "Promotional email, not a budget transaction."
     if any(
@@ -214,6 +217,8 @@ def _skip_reason(email_data: dict[str, str]) -> str:
         return "Card payment confirmation, not spending activity."
     if "apple" in combined and "$0.99" in combined:
         return "Apple $0.99 monthly charge is intentionally ignored because it is already included in the budget sheet."
+    if "lyft" in combined and "$1.00" in combined:
+        return "Temporary $1.00 Lyft authorization is intentionally ignored."
     if "transaction history" in combined:
         return "Venmo history or summary email, not a single transaction alert."
     if "wealthfront brokerage llc" in combined:
