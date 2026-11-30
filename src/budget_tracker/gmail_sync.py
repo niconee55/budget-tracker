@@ -197,6 +197,8 @@ def _skip_reason(email_data: dict[str, str]) -> str:
     html_body = email_data.get("html_body", "").lower()
     combined = " ".join(part for part in [subject.lower(), body, html_body] if part)
 
+    if "venmo" in sender.lower() and re.search(r"\b(?:requests?|requested)\b", subject.lower()):
+        return "Venmo payment request, not a completed transaction."
     if re.search(r"\bempower\s*\*\s*holdfordriver\b", combined):
         return "Empower driver hold is intentionally ignored."
     if "shop with points" in combined:

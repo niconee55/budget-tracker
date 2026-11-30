@@ -225,6 +225,8 @@ def _should_ignore_email(email_data: dict[str, str], source: dict[str, object]) 
         if part
     )
     searchable_email = "\n".join(part for part in [subject, searchable_body] if part)
+    if source.get("name") == "venmo" and re.search(r"\b(?:requests?|requested)\b", subject) and not re.search(r"\bpaid your\b.*\brequest\b", subject):
+        return True
     if re.search(r"\bempower\s*\*\s*holdfordriver\b", searchable_email):
         return True
     if _is_ignored_apple_monthly_charge(searchable_email):
@@ -409,6 +411,8 @@ def _normalize_date(value: str) -> str:
 
 def _parse_venmo_direction(subject: str, body: str) -> tuple[str | None, str | None]:
     subject_matchers = [
+        (re.compile(r"^(?P<counterpart>.+?) paid your \$?[0-9][0-9,]*\.[0-9]{2} request\b", re.IGNORECASE), "incoming"),
+        (re.compile(r"^(?P<counterpart>.+?) paid \$?[0-9][0-9,]*\.[0-9]{2} to your venmo account\b", re.IGNORECASE), "incoming"),
         (re.compile(r"^(?P<counterpart>.+?) paid you \$?[0-9][0-9,]*\.[0-9]{2}$", re.IGNORECASE), "incoming"),
         (re.compile(r"^you paid (?P<counterpart>.+?) \$?[0-9][0-9,]*\.[0-9]{2}$", re.IGNORECASE), "outgoing"),
         (re.compile(r"^payment from (?P<counterpart>.+?) for \$?[0-9][0-9,]*\.[0-9]{2}$", re.IGNORECASE), "incoming"),

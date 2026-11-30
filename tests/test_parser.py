@@ -13,6 +13,42 @@ INBOX_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "inbox"
 
 
 class ParserTests(unittest.TestCase):
+    def test_venmo_subject_takes_precedence_over_conflicting_body(self) -> None:
+        email_data = {
+            "sender": "Venmo <venmo@venmo.com>",
+            "subject": "Example Person paid $9.00 to your Venmo account. Leave it in Venmo or transfer it to your bank account.",
+            "date_header": "Fri, 27 Nov 2026 12:00:00 -0500",
+            "body": "Example Person paid you\nYou paid Example Person $9.00\nExample Person paid you $ 9 . 00\nLyft home",
+            "html_body": "",
+        }
+        parsed = extract_transaction_from_email_data(email_data, "gmail:test")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed.source_name, "venmo_incoming")
+
+    def test_ignores_venmo_payment_requests(self) -> None:
+        email_data = {
+            "sender": "Venmo <venmo@venmo.com>",
+            "subject": "Example Person requests $15.92",
+            "date_header": "Wed, 25 Nov 2026 12:00:00 -0500",
+            "body": "Example Person requests $15.92\nSee Request",
+            "html_body": "",
+        }
+        self.assertIsNone(extract_transaction_from_email_data(email_data, "gmail:test"))
+
+    def test_paid_venmo_request_is_incoming(self) -> None:
+        email_data = {
+            "sender": "Venmo <venmo@venmo.com>",
+            "subject": "Example Person paid your $9.00 request",
+            "date_header": "Fri, 27 Nov 2026 12:00:00 -0500",
+            "body": "Example Person paid your $9.00 request",
+            "html_body": "",
+        }
+        parsed = extract_transaction_from_email_data(email_data, "gmail:test")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed.source_name, "venmo_incoming")
+
     def test_ignores_empower_driver_holds_but_keeps_driver_charges(self) -> None:
         for merchant, amount, ignored in (
             ("EMPOWER* HOLDFORDRIVER", "45.00", True),
